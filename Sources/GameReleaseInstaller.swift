@@ -9,6 +9,33 @@ struct GameDistribution: Sendable {
     let appName: String
     let bundleID: String
 
+    static let catalogIDs = ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces", "keys"]
+
+    static func fromRepositoryURL(_ raw: String) -> (id: String, spec: GameDistribution)? {
+        guard let url = URLComponents(string:raw.trimmingCharacters(in:.whitespacesAndNewlines)),
+              url.scheme == "https", url.host?.lowercased() == "github.com",
+              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil else { return nil }
+        let parts = url.path.split(separator:"/")
+        guard parts.count == 2, parts[0].lowercased() == "peter-dietrich" else { return nil }
+        var name = String(parts[1]).lowercased()
+        if name.hasSuffix(".git") { name.removeLast(4) }
+        if let id = catalogIDs.first(where:{forGame($0)?.repo == name}), let spec = forGame(id) { return (id,spec) }
+        let id = "github:" + name
+        guard let spec = forGame(id) else { return nil }
+        return (id,spec)
+    }
+
+    private static func convention(_ name: String) -> GameDistribution? {
+        guard name.count <= 64,
+              name.range(of:"^vector-[a-z0-9]+(?:-[a-z0-9]+)*$",options:.regularExpression) != nil,
+              name != "vector-prism", name != "vector-prism-hopper", name != "vector-prismhopper" else { return nil }
+        let words = name.split(separator:"-")
+        let app = words.map{$0.prefix(1).uppercased() + String($0.dropFirst())}.joined()
+        let identifier = "io." + words.joined() + ".game"
+        guard !catalogIDs.contains(where:{forGame($0)?.appName == app || forGame($0)?.bundleID == identifier}) else { return nil }
+        return .init(repo:name,appName:app,bundleID:identifier)
+    }
+
     static func forGame(_ id: String) -> GameDistribution? {
         switch id {
         case "drift":
@@ -28,8 +55,16 @@ struct GameDistribution: Sendable {
         case "vortex":
             return .init(repo: "vector-vortex", appName: "VectorVortex", bundleID: "io.vectorvortex.game")
         default:
-            return nil
+            return id.hasPrefix("github:") ? convention(String(id.dropFirst(7))) : nil
         }
+    }
+
+    static func installedURL(forGameID id: String) -> URL? {
+        guard let spec = forGame(id) else { return nil }
+        let location = gamesDirectory.appendingPathComponent(spec.appName + ".app",isDirectory:true)
+        guard FileManager.default.fileExists(atPath:location.path),
+              Bundle(url:location)?.bundleIdentifier == spec.bundleID else { return nil }
+        return location
     }
 
     static func installedURL(forBundleID id: String) -> URL? {
@@ -118,7 +153,7 @@ final class GameReleaseInstaller: ObservableObject {
 
     /// Queries release metadata only: never downloads binaries, quits games,
     /// or installs anything without an explicit player action.
-    func refreshAvailability() async {
+    func refreshAvailability(ids: [String] = GameDistribution.catalogIDs) async {
         guard !checkingUpdates else { return }
         checkingUpdates = true
         defer { checkingUpdates = false }
@@ -126,7 +161,7 @@ final class GameReleaseInstaller: ObservableObject {
         downloadAvailable = [:]
         releaseLookup = [:]
 
-        for id in ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces", "keys"] {
+        for id in ids {
             guard let spec = GameDistribution.forGame(id) else { continue }
             do {
                 let release = try await Self.fetchRelease(spec: spec)
@@ -137,7 +172,7 @@ final class GameReleaseInstaller: ObservableObject {
                 }
                 releaseLookup[id] = .published
 
-                guard let local = GameDistribution.installedURL(forBundleID: spec.bundleID) else {
+                guard let local = GameDistribution.installedURL(forGameID: id) else {
                     downloadAvailable[id] = release.tag_name
                     continue
                 }
@@ -176,6 +211,24 @@ final class GameReleaseInstaller: ObservableObject {
         }
     }
 
+    func discoverRepository(_ raw: String) async throws -> (id: String, spec: GameDistribution) {
+        guard let entry = GameDistribution.fromRepositoryURL(raw) else { throw GameDownloadError.invalidAssetURL }
+        let release = try await Self.fetchRelease(spec:entry.spec)
+        let filename = entry.spec.appName + "-macOS.zip"
+        guard let asset = release.assets.first(where:{$0.name == filename}) else { throw GameDownloadError.missingPackage }
+        guard asset.size > 0, asset.size < 600_000_000,
+              asset.browser_download_url.scheme == "https",
+              asset.browser_download_url.host == "github.com",
+              asset.browser_download_url.path.hasPrefix("/peter-dietrich/\(entry.spec.repo)/releases/download/"),
+              asset.browser_download_url.lastPathComponent == filename else { throw GameDownloadError.invalidAssetURL }
+        let digest = asset.digest?.lowercased() ?? ""
+        guard (digest.hasPrefix("sha256:") && digest.dropFirst(7).count == 64 && digest.dropFirst(7).allSatisfy{$0.isHexDigit}) ||
+              release.assets.contains(where:{$0.name == filename + ".sha256"}) else { throw GameDownloadError.missingChecksum }
+        releaseLookup[entry.id] = .published
+        if GameDistribution.installedURL(forGameID:entry.id) == nil { downloadAvailable[entry.id] = release.tag_name }
+        return entry
+    }
+
     func actionLabel(for id: String, hasApp: Bool) -> String {
         if let state = status[id], state != "READY" { return state }
         if updateAvailable[id] != nil { return "UPDATE GAME" }
@@ -201,7 +254,7 @@ final class GameReleaseInstaller: ObservableObject {
                     throw GameDownloadError.missingPackage
                 }
                 releaseLookup[id] = .published
-                if let installedApp = GameDistribution.installedURL(forBundleID: spec.bundleID) {
+                if let installedApp = GameDistribution.installedURL(forGameID: id) {
                     let receipt = UserDefaults.standard.string(forKey: "FunCity.InstalledRelease." + id)
                     if receipt == release.tag_name {
                         notice = "\(spec.appName) \(release.tag_name) is already installed and up to date."
@@ -329,7 +382,7 @@ final class GameReleaseInstaller: ObservableObject {
     /// Displays the managed installation rather than another Xcode-built copy.
     func installedReleaseLabel(_ id: String) -> String? {
         guard let spec = GameDistribution.forGame(id),
-              let managed = GameDistribution.installedURL(forBundleID: spec.bundleID) else {
+              let managed = GameDistribution.installedURL(forGameID: id) else {
             return nil
         }
         if let receipt = UserDefaults.standard.string(forKey: "FunCity.InstalledRelease." + id) {
@@ -351,7 +404,7 @@ final class GameReleaseInstaller: ObservableObject {
                 status[id] = "CHECKING RELEASE"
                 let release = try await Self.fetchRelease(spec: spec)
                 let receiptKey = "FunCity.InstalledRelease." + id
-                let managedApp = GameDistribution.installedURL(forBundleID: spec.bundleID)
+                let managedApp = GameDistribution.installedURL(forGameID: id)
                 if let managedApp {
                     if UserDefaults.standard.string(forKey: receiptKey) == release.tag_name {
                         status[id] = "READY"
@@ -503,6 +556,10 @@ final class GameReleaseInstaller: ObservableObject {
             }
             let replacing = fm.fileExists(atPath: destination.path)
             if replacing {
+                guard Bundle(url:destination)?.bundleIdentifier == spec.bundleID else {
+                    try? fm.removeItem(at:staging)
+                    throw GameDownloadError.invalidBundle
+                }
                 try fm.moveItem(at: destination, to: backup)
             }
             do {
