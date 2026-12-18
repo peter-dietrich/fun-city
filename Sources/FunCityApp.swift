@@ -21,6 +21,11 @@ struct FunCityApp: App {
                     launcherUpdater.checkForUpdates()
                 }
                 .disabled(!launcherUpdater.canCheckForUpdates)
+                #if DEBUG
+                Button("Get Signed Development Edition…") {
+                    NSWorkspace.shared.open(URL(string:"https://github.com/peter-dietrich/fun-city/releases/tag/funcity-dev")!)
+                }
+                #endif
             }
         }
     }
@@ -341,7 +346,7 @@ private struct ArcadeLobby: View {
     private static var launcherVersionLabel: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        #if DEBUG
+        #if DEBUG || FUNCITY_DEVELOPMENT
         return "v\(version) (\(build)) DEV"
         #else
         return "v\(version) (\(build))"
