@@ -117,7 +117,7 @@ private final class ArcadeLibrary: ObservableObject {
             }
         }
         if let identifier = game.bundleID {
-            return GameDistribution.installedURL(forBundleID: identifier)
+            return GameDistribution.installedURL(forGameID: game.id)
                 ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
         }
         return nil
@@ -125,7 +125,7 @@ private final class ArcadeLibrary: ObservableObject {
 
     func play(_ game: ArcadeGame) {
         guard let url = location(for: game) else {
-            message = "Choose DOWNLOAD GAME to install \(game.title), or use Locate Game for an existing app."
+            message = "Choose DOWNLOAD GAME to install \(game.title) from its signed release."
             return
         }
         let config = NSWorkspace.OpenConfiguration()
@@ -137,51 +137,20 @@ private final class ArcadeLibrary: ObservableObject {
         }
     }
 
-    func locate(_ game: ArcadeGame) {
-        guard let url = pickApplication() else { return }
-        guard let index = games.firstIndex(where: { $0.id == game.id }) else { return }
-        games[index].appPath = url.path
+    func addRepository(id: String, spec: GameDistribution) -> String {
+        if let existing = games.first(where:{$0.id == id || $0.bundleID == spec.bundleID}) { return existing.id }
+        let title = spec.repo.split(separator:"-").joined(separator:" ").uppercased()
+        games.append(ArcadeGame(id:id,title:title,tagline:"FUNCITY / 1 PLAYER",
+            description:"Official FunCity game from github.com/peter-dietrich/" + spec.repo,
+            bundleID:spec.bundleID,appPath:nil,artwork:"generic",builtIn:false))
         save()
-    }
-
-    func add() -> String? {
-        guard let url = pickApplication() else { return nil }
-        let bundle = Bundle(url: url)
-        let name = bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-            ?? bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String
-            ?? url.deletingPathExtension().lastPathComponent
-        // Do not allow importing the retired game through the generic app picker.
-        if bundle?.bundleIdentifier == "io.prismhopper.game" {
-            message = "This title has been retired from Fun City."
-            return nil
-        }
-        let entry = ArcadeGame(id: UUID().uuidString, title: name.uppercased(),
-                               tagline: "GUEST CABINET / FREE PLAY",
-                               description: "An additional game in your personal arcade.",
-                               bundleID: bundle?.bundleIdentifier, appPath: url.path,
-                               artwork: "generic", builtIn: false)
-        games.append(entry)
-        save()
-        return entry.id
+        return id
     }
 
     func remove(_ game: ArcadeGame) {
         guard !game.builtIn else { return }
         games.removeAll { $0.id == game.id }
         save()
-    }
-
-    private func pickApplication() -> URL? {
-        let panel = NSOpenPanel()
-        panel.title = "Choose a game application"
-        panel.message = "Select the .app from Applications or Xcode's Build/Products/Debug folder."
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              url.pathExtension.lowercased() == "app" else { return nil }
-        return url
     }
 
     private func save() {
@@ -234,6 +203,10 @@ private struct ArcadeLobby: View {
     @State private var selection = "drift"
     @State private var showingOriginStory = false
     @State private var showingHighScores = false
+    @State private var showingAddGame = false
+    @State private var repositoryURL = ""
+    @State private var repositoryError = ""
+    @State private var discoveringRepository = false
     private var current: ArcadeGame? {
         library.games.first(where: { $0.id == selection }) ?? library.games.first
     }
@@ -272,7 +245,9 @@ private struct ArcadeLobby: View {
                         }
                         Spacer()
                         Button {
-                            if let id = library.add() { selection = id }
+                            repositoryURL = ""
+                            repositoryError = ""
+                            showingAddGame = true
                         } label: {
                             Label("ADD GAME", systemImage: "plus.square")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -283,9 +258,7 @@ private struct ArcadeLobby: View {
                         ForEach(library.games) { game in
                             Button { ArcadeChime.shared.play(); selection = game.id } label: {
                                 CabinetCard(game: game, selected: current?.id == game.id,
-                                            managedInstalled: game.bundleID.map {
-                                                GameDistribution.installedURL(forBundleID: $0) != nil
-                                            } ?? false,
+                                            managedInstalled: GameDistribution.installedURL(forGameID: game.id) != nil,
                                             localLinked: library.location(for: game) != nil,
                                             updateAvailable: installer.updateAvailable[game.id] != nil,
                                             downloadAvailable: installer.downloadAvailable[game.id] != nil,
@@ -315,8 +288,9 @@ private struct ArcadeLobby: View {
         .sheet(isPresented: $showingHighScores) {
             FunCityHighScoresView()
         }
+        .sheet(isPresented: $showingAddGame) { addGameSheet }
         .task {
-            await installer.refreshAvailability()
+            await installer.refreshAvailability(ids: library.games.map(\.id))
         }
         .confirmationDialog(
             "Quit \(installer.quitPrompt?.appName ?? "Game") and install update?",
@@ -341,6 +315,39 @@ private struct ArcadeLobby: View {
         } message: {
             Text(library.message ?? installer.notice ?? "")
         }
+    }
+
+    private var addGameSheet: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("ADD GAME").font(.title2.bold())
+            Text("Official game catalog").font(.headline)
+            Text("Choose a cabinet already included in FunCity.").foregroundStyle(.secondary)
+            ForEach(ArcadeGame.featured) { game in
+                Button(game.title) { selection = game.id; showingAddGame = false }
+                    .buttonStyle(.borderless)
+            }
+            Divider()
+            Text("Add from GitHub").font(.headline)
+            Text("Enter an official peter-dietrich/vector-* repository URL. FunCity checks for a compatible release; installation and signature verification require a separate Download Game action.").font(.caption).foregroundStyle(.secondary)
+            TextField("https://github.com/peter-dietrich/vector-keys",text:$repositoryURL).textFieldStyle(.roundedBorder)
+            if !repositoryError.isEmpty { Text(repositoryError).font(.caption).foregroundStyle(.orange) }
+            HStack {
+                Button("Cancel") { showingAddGame = false }.disabled(discoveringRepository)
+                Spacer()
+                if discoveringRepository { ProgressView().controlSize(.small) }
+                Button("Check & Add") {
+                    discoveringRepository = true; repositoryError = ""
+                    Task {
+                        defer { discoveringRepository = false }
+                        do {
+                            let entry = try await installer.discoverRepository(repositoryURL)
+                            selection = library.addRepository(id:entry.id,spec:entry.spec)
+                            showingAddGame = false
+                        } catch { repositoryError = error.localizedDescription }
+                    }
+                }.buttonStyle(.borderedProminent).disabled(discoveringRepository || repositoryURL.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(24).frame(width:530)
     }
 
     private static var launcherVersionLabel: String {
@@ -510,7 +517,7 @@ private struct ArcadeLobby: View {
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundStyle(.orange)
         } else if installer.downloadAvailable[game.id] != nil,
-                  GameDistribution.installedURL(forBundleID: game.bundleID ?? "") == nil {
+                  GameDistribution.installedURL(forGameID: game.id) == nil {
             Label("DOWNLOAD AVAILABLE", systemImage: "icloud.and.arrow.down")
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundStyle(.cyan)
@@ -545,13 +552,6 @@ private struct ArcadeLobby: View {
                         .disabled(installer.isBusy(game.id))
                         .help("Download an official release from this game's GitHub repository; verify its checksum and install it locally")
                     }
-                    Button {
-                        library.locate(game)
-                    } label: {
-                        Label(library.location(for: game) == nil ? "LOCATE GAME" : "CHANGE .APP",
-                              systemImage: "folder")
-                    }
-                    .buttonStyle(.bordered)
                     if !game.builtIn {
                         Button(role: .destructive) {
                             library.remove(game)
