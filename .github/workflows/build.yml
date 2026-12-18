@@ -41,3 +41,9 @@ jobs:
             -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
       - name: Verify bundled macOS app icon
         run: bash scripts/check-app-branding.sh FunCity
+
+      - name: Verify standalone runtime and launch
+        run: |
+          set -euo pipefail
+          APP="$(find "$HOME/Library/Developer/Xcode/DerivedData" -path '*/Build/Products/Release/FunCity.app' -type d -print -quit)"
+          bash scripts/check-standalone-launch.sh "$APP"
