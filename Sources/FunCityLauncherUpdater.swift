@@ -22,9 +22,14 @@ final class FunCityLauncherUpdater: ObservableObject {
         #else
         let configuredKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String ?? ""
         let feedURL = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? ""
+        #if FUNCITY_DEVELOPMENT
+        let expectedFeed = "https://github.com/peter-dietrich/fun-city/releases/download/funcity-dev/appcast.xml"
+        #else
+        let expectedFeed = "https://github.com/peter-dietrich/fun-city/releases/latest/download/appcast.xml"
+        #endif
         guard !configuredKey.isEmpty,
               Data(base64Encoded: configuredKey)?.count == 32,
-              feedURL.hasPrefix("https://github.com/peter-dietrich/fun-city/releases/latest/download/") else {
+              feedURL == expectedFeed else {
             // Unsigned preview builds have no signing key and cannot install updates.
             controller = nil
             return
