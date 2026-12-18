@@ -38,6 +38,7 @@ jobs:
             SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY" CODE_SIGNING_ALLOWED=NO build
           APP="$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app"
           test -d "$APP"
+          bash scripts/check-standalone-launch.sh "$APP"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             test "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")" = "$SPARKLE_PUBLIC_ED_KEY"
             test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist")" = "https://github.com/peter-dietrich/fun-city/releases/latest/download/appcast.xml"
