@@ -57,11 +57,15 @@ private struct ArcadeGame: Codable, Identifiable {
                    bundleID: "io.vectorbarrage.game", appPath: nil, artwork: "barrage", builtIn: true),
         ArcadeGame(id: "aces", title: "VECTOR ACES", tagline: "WWII AIR COMBAT / 1 PLAYER",
                    description: "Choose an American fighter and survive cinematic dogfight waves.",
-                   bundleID: "io.vectoraces.game", appPath: nil, artwork: "aces", builtIn: true)
+                   bundleID: "io.vectoraces.game", appPath: nil, artwork: "aces", builtIn: true),
+        ArcadeGame(id: "keys", title: "VECTOR KEYS", tagline: "KEYBOARD PRACTICE / 1 PLAYER",
+                   description: "Explore keyboard skills through discovery, navigation and code missions.",
+                   bundleID: "io.vectorkeys.game", appPath: nil, artwork: "keys", builtIn: true)
     ]
 
     var accent: Color {
-        artwork == "aces" ? Color(red: 1, green: 0.75, blue: 0.4)
+        artwork == "keys" ? Color(red: 0.48, green: 0.91, blue: 0.72)
+        : artwork == "aces" ? Color(red: 1, green: 0.75, blue: 0.4)
         : artwork == "soar" ? Color(red: 0.27, green: 0.91, blue: 0.96)
         : artwork == "barrage" ? Color(red: 1, green: 0.62, blue: 0.28)
         : artwork == "swarm" ? Color(red: 0.9, green: 0.44, blue: 0.9)
@@ -643,7 +647,22 @@ private struct CabinetArt: View {
                 Gradient(colors: [accent.opacity(0.19), Color(red: 0.02, green: 0.03, blue: 0.08), .black]),
                 startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
             let cx = size.width / 2, cy = size.height / 2
-            if kind == "aces" {
+            if kind == "keys" {
+                let w = size.width * 0.105
+                let h = size.height * 0.17
+                for row in 0..<3 {
+                    for col in 0..<6 {
+                        let x = size.width * 0.13 + CGFloat(col) * w * 1.14 + CGFloat(row) * w * 0.13
+                        let y = size.height * 0.14 + CGFloat(row) * h * 1.15
+                        let key = Path(roundedRect:CGRect(x:x,y:y,width:w,height:h),cornerRadius:3)
+                        let highlighted = row == 1 && col == 2
+                        if highlighted { context.fill(key,with:.color(accent.opacity(0.32))) }
+                        context.stroke(key,with:.color(accent.opacity(highlighted ? 1 : 0.55)),lineWidth:highlighted ? 2 : 1)
+                    }
+                }
+                let space = Path(roundedRect:CGRect(x:size.width*0.31,y:size.height*0.76,width:size.width*0.38,height:h*0.65),cornerRadius:3)
+                context.stroke(space,with:.color(accent),lineWidth:1.5)
+            } else if kind == "aces" {
                 // Original top-down fighter silhouettes; no licensed aircraft art.
                 for i in 0..<5 {
                     let x = size.width * CGFloat(0.12 + Double(i) * 0.18)

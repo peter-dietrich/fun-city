@@ -19,6 +19,8 @@ struct GameDistribution: Sendable {
             return .init(repo: "vector-soar", appName: "VectorSoar", bundleID: "io.vectorsoar.game")
         case "barrage":
             return .init(repo: "vector-barrage", appName: "VectorBarrage", bundleID: "io.vectorbarrage.game")
+        case "keys":
+            return .init(repo: "vector-keys", appName: "VectorKeys", bundleID: "io.vectorkeys.game")
         case "aces":
             return .init(repo: "vector-aces", appName: "VectorAces", bundleID: "io.vectoraces.game")
         case "swarm":
@@ -31,7 +33,7 @@ struct GameDistribution: Sendable {
     }
 
     static func installedURL(forBundleID id: String) -> URL? {
-        guard let spec = ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces"]
+        guard let spec = ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces", "keys"]
             .compactMap({ forGame($0) }).first(where: { $0.bundleID == id }) else { return nil }
         let location = gamesDirectory.appendingPathComponent(spec.appName + ".app", isDirectory: true)
         guard FileManager.default.fileExists(atPath: location.path),
@@ -124,7 +126,7 @@ final class GameReleaseInstaller: ObservableObject {
         downloadAvailable = [:]
         releaseLookup = [:]
 
-        for id in ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces"] {
+        for id in ["drift", "siege", "swarm", "vortex", "barrage", "soar", "aces", "keys"] {
             guard let spec = GameDistribution.forGame(id) else { continue }
             do {
                 let release = try await Self.fetchRelease(spec: spec)
