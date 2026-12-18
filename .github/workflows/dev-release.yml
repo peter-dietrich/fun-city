@@ -38,6 +38,7 @@ jobs:
             FUNCITY_UPDATE_FEED="$FEED" SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY" CODE_SIGNING_ALLOWED=NO build
           APP="$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app"
           test -s "$APP/Contents/Resources/AppIcon.icns"
+          bash scripts/check-standalone-launch.sh "$APP"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist")" = "AppIcon"
           test "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")" = "$SPARKLE_PUBLIC_ED_KEY"
           test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist")" = "$FEED"
