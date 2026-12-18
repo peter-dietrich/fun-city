@@ -266,7 +266,7 @@ final class GameReleaseInstaller: ObservableObject {
     /// distributed Release builds only see published stable game releases.
     /// This is a build policy, not an end-user toggle.
     private static func fetchRelease(spec: GameDistribution) async throws -> GitHubRelease {
-        #if DEBUG
+        #if DEBUG || FUNCITY_DEVELOPMENT
         let url = URL(string: "https://api.github.com/repos/peter-dietrich/\(spec.repo)/releases?per_page=30")!
         #else
         let url = URL(string: "https://api.github.com/repos/peter-dietrich/\(spec.repo)/releases/latest")!
@@ -280,7 +280,7 @@ final class GameReleaseInstaller: ObservableObject {
         }
         if http.statusCode == 404 { throw GameDownloadError.missingRelease(spec.repo) }
         guard http.statusCode == 200 else { throw GameDownloadError.unexpectedResponse }
-        #if DEBUG
+        #if DEBUG || FUNCITY_DEVELOPMENT
         let releases = try JSONDecoder().decode([GitHubRelease].self, from: data)
         // GitHub lists newest created releases first. Prefer a release with a
         // complete ZIP and checksum rather than a draft or metadata-only tag.
