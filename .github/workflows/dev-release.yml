@@ -1,0 +1,197 @@
+name: Signed FunCity development release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Sources/**'
+      - 'FunCity.xcodeproj/**'
+      - 'FunCity-Info.plist'
+      - '.github/workflows/dev-release.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: funcity-development-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build signed development edition
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          set -euo pipefail
+          bash Tests/check-retired-catalog.sh
+          test -n "$SPARKLE_PUBLIC_ED_KEY"
+          BUILD=$((1000 + GITHUB_RUN_NUMBER))
+          FEED="https://github.com/peter-dietrich/fun-city/releases/download/funcity-dev/appcast.xml"
+          xcodebuild -project FunCity.xcodeproj -scheme FunCity -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/derived" -destination 'platform=macOS' \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=FUNCITY_DEVELOPMENT CURRENT_PROJECT_VERSION="$BUILD" \
+            FUNCITY_UPDATE_FEED="$FEED" SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_ED_KEY" CODE_SIGNING_ALLOWED=NO build
+          APP="$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app"
+          test -s "$APP/Contents/Resources/AppIcon.icns"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$APP/Contents/Info.plist")" = "AppIcon"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")" = "$SPARKLE_PUBLIC_ED_KEY"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist")" = "$FEED"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" = "$BUILD"
+          echo "DEV_DMG=FunCity-DEV-$BUILD.dmg" >> "$GITHUB_ENV"
+
+      - name: Import Developer ID certificate
+        env:
+          APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_DEVELOPER_ID_CERT_BASE64"
+          test -n "$APPLE_DEVELOPER_ID_CERT_PASSWORD"
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          printf '%s' "$APPLE_DEVELOPER_ID_CERT_BASE64" | base64 -D > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" \
+            -P "$APPLE_DEVELOPER_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+
+      - name: Sign and notarize the app, then make a DMG
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_SIGNING_IDENTITY"
+          test -n "$APPLE_ID"
+          test -n "$APPLE_TEAM_ID"
+          test -n "$APPLE_APP_SPECIFIC_PASSWORD"
+          APP="$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app"
+          codesign --force --deep --options runtime --timestamp \
+            --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/notarization.zip"
+          # Transient Apple API and CloudKit errors previously blocked game releases.
+          # Retry boundedly, but never publish unless notarization and validation succeed.
+          notarize() {
+            local file="$1" attempt
+            for attempt in 1 2 3 4; do
+              if xcrun notarytool submit "$file" \
+                --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait; then return 0; fi
+              if [[ "$attempt" == "4" ]]; then
+                echo "::error::Notarization failed after four attempts for $file"
+                return 1
+              fi
+              sleep $((attempt * 20))
+            done
+          }
+          validate_staple() {
+            local file="$1" attempt
+            for attempt in 1 2 3 4; do
+              if xcrun stapler validate "$file"; then return 0; fi
+              if [[ "$attempt" == "4" ]]; then
+                echo "::error::Staple validation failed after four attempts for $file"
+                return 1
+              fi
+              sleep $((attempt * 15))
+            done
+          }
+          notarize "$RUNNER_TEMP/notarization.zip"
+          xcrun stapler staple "$APP"
+          validate_staple "$APP"
+          mkdir -p "$RUNNER_TEMP/dmgroot" dist
+          ditto "$APP" "$RUNNER_TEMP/dmgroot/FunCity.app"
+          ln -s /Applications "$RUNNER_TEMP/dmgroot/Applications"
+          hdiutil create -volname "Fun City Arcade" -srcfolder "$RUNNER_TEMP/dmgroot" \
+            -format UDZO -ov "dist/$DEV_DMG"
+          notarize "dist/$DEV_DMG"
+          xcrun stapler staple "dist/$DEV_DMG"
+          validate_staple "dist/$DEV_DMG"
+          (cd dist && shasum -a 256 "$DEV_DMG" > "$DEV_DMG.sha256")
+
+      - name: Create EdDSA-signed Sparkle appcast
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SPARKLE_EDDSA_PRIVATE_KEY" || {
+            echo "::error::Missing SPARKLE_EDDSA_PRIVATE_KEY. Signed updates cannot be published."
+            exit 1
+          }
+          # Release-pinned Sparkle tools, separate from the private signing key.
+          curl --fail --location --retry 3 \
+            "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz" \
+            --output "$RUNNER_TEMP/Sparkle-2.10.1.tar.xz"
+          mkdir -p "$RUNNER_TEMP/sparkle-tools"
+          printf '%s  %s\n' "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27" "$RUNNER_TEMP/Sparkle-2.10.1.tar.xz" | shasum -a 256 --check
+          tar -xJf "$RUNNER_TEMP/Sparkle-2.10.1.tar.xz" -C "$RUNNER_TEMP/sparkle-tools"
+          SIGN_TOOL="$(find "$RUNNER_TEMP/sparkle-tools" -type f -name sign_update -print -quit)"
+          test -n "$SIGN_TOOL"
+          chmod +x "$SIGN_TOOL"
+          # Feed input over stdin; the secret must not appear on the command line.
+          SIGNING_OUTPUT="$(printf '%s' "$SPARKLE_EDDSA_PRIVATE_KEY" | "$SIGN_TOOL" --ed-key-file - "dist/$DEV_DMG")"
+          export SIGNING_OUTPUT
+          export GITHUB_REF_NAME
+          export APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app/Contents/Info.plist")"
+          export APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RUNNER_TEMP/derived/Build/Products/Release/FunCity.app/Contents/Info.plist")"
+          python3 - <<'PY'
+          import os, re, pathlib
+          from datetime import datetime, timezone
+          from email.utils import format_datetime
+          from xml.sax.saxutils import escape
+          from xml.etree import ElementTree as ET
+
+          signature_output = os.environ['SIGNING_OUTPUT']
+          signature = re.search(r'sparkle:edSignature="([^"]+)"', signature_output)
+          length = re.search(r'length="([0-9]+)"', signature_output)
+          if not (signature and length):
+              raise SystemExit("Sparkle signing output did not include signature and length")
+          version = os.environ['APP_VERSION']
+          build = os.environ['APP_BUILD']
+          tag = 'funcity-dev'
+          url = f'https://github.com/peter-dietrich/fun-city/releases/download/{tag}/' + os.environ['DEV_DMG']
+          xml = f'''<?xml version="1.0" encoding="utf-8"?>
+          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+            <channel>
+              <title>Fun City Arcade Updates</title>
+              <link>https://github.com/peter-dietrich/fun-city/releases</link>
+              <description>Signed Fun City Arcade launcher updates</description>
+              <item>
+                <title>Fun City DEV {escape(version)} ({escape(build)})</title>
+                <pubDate>{format_datetime(datetime.now(timezone.utc))}</pubDate>
+                <sparkle:version>{escape(build)}</sparkle:version>
+                <sparkle:shortVersionString>{escape(version)}</sparkle:shortVersionString>
+                <enclosure url="{escape(url)}" sparkle:edSignature="{signature.group(1)}" length="{length.group(1)}" type="application/octet-stream"/>
+              </item>
+            </channel>
+          </rss>
+          '''
+          path = pathlib.Path('dist/appcast.xml')
+          path.write_text(xml, encoding='utf-8')
+          ET.parse(path)
+          print('Signed Sparkle feed generated for', tag, 'build', build)
+          PY
+
+      - name: Publish signed development release and feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view funcity-dev >/dev/null 2>&1; then
+            gh release create funcity-dev --target "$GITHUB_SHA" --draft --prerelease \
+              --title "FunCity Development" --notes "Signed development launcher. Install manually once, then update from the application."
+          fi
+          gh release upload funcity-dev "dist/$DEV_DMG" "dist/$DEV_DMG.sha256" --clobber
+          gh release upload funcity-dev dist/appcast.xml --clobber
+          gh release edit funcity-dev --draft=false --prerelease --latest=false
